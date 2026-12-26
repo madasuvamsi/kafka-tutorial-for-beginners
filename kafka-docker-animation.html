@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f7fb">
+  <title>Kafka in Docker: brokers to partitions</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #142338;
+      background: #f3f7fb;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      --ink: #142338;
+      --muted: #587087;
+      --line: #d4e0eb;
+      --teal: #0d9488;
+      --blue: #4263eb;
+      --amber: #de8b1c;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(ellipse at 10% 0%, #e2f4f2 0, transparent 34rem),
+        radial-gradient(ellipse at 100% 10%, #e8edff 0, transparent 32rem),
+        #f3f7fb;
+    }
+
+    main {
+      width: min(1240px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 42px 0 54px;
+    }
+
+    .eyebrow {
+      margin: 0 0 10px;
+      color: #0d766e;
+      font-size: .76rem;
+      font-weight: 800;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2rem, 4vw, 3.25rem);
+      letter-spacing: -.045em;
+      line-height: 1.05;
+    }
+
+    .intro {
+      max-width: 760px;
+      margin: 14px 0 24px;
+      color: var(--muted);
+      font-size: 1.05rem;
+      line-height: 1.6;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 24px 0 12px;
+    }
+
+    .steps, .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    button {
+      min-height: 42px;
+      border: 1px solid #cbd8e5;
+      border-radius: 11px;
+      padding: 9px 14px;
+      color: #24405a;
+      background: #fff;
+      font: inherit;
+      font-size: .9rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: border-color .18s ease, background .18s ease, transform .18s ease;
+    }
+
+    button:hover { border-color: #83a5be; transform: translateY(-1px); }
+    button:focus-visible { outline: 3px solid #77b8ec; outline-offset: 2px; }
+    button[aria-pressed="true"], button.primary {
+      border-color: #0d766e;
+      color: #fff;
+      background: #0d766e;
+    }
+
+    .stage-status {
+      min-height: 26px;
+      margin: 0 0 12px;
+      color: #486178;
+      font-size: .92rem;
+    }
+
+    .diagram-shell {
+      overflow: hidden;
+      border: 1px solid #d6e1eb;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, .8);
+      box-shadow: 0 18px 55px rgba(27, 54, 82, .09);
+    }
+
+    .diagram-viewport { overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 850px; height: auto; }
+    svg text { font-family: inherit; }
+
+    .phase-brokers, .phase-topic, .connection {
+      opacity: .12;
+      transition: opacity .7s ease, filter .7s ease;
+    }
+
+    #diagram[data-stage="2"] .phase-brokers,
+    #diagram[data-stage="3"] .phase-brokers,
+    #diagram[data-stage="4"] .phase-brokers,
+    #diagram[data-stage="5"] .phase-brokers,
+    #diagram[data-stage="3"] .phase-topic,
+    #diagram[data-stage="4"] .phase-topic,
+    #diagram[data-stage="5"] .phase-topic {
+      opacity: 1;
+    }
+
+    #diagram[data-stage="2"] .phase-topic { opacity: .2; }
+    #diagram[data-stage="2"] .connection,
+    #diagram[data-stage="3"] .connection {
+      opacity: .78;
+    }
+    #diagram[data-stage="2"] .broker-link,
+    #diagram[data-stage="3"] .broker-link,
+    #diagram[data-stage="3"] .replica-link {
+      opacity: 1;
+    }
+
+    .broker-link, .replica-link {
+      stroke-dasharray: 8 9;
+      animation: dash 1.2s linear infinite;
+    }
+
+    .broker-link { opacity: .1; }
+    .replica-link { opacity: .05; }
+
+    #diagram[data-stage="2"] .broker-link { stroke: #0d9488; }
+    #diagram[data-stage="3"] .broker-link { stroke: #0d9488; }
+    #diagram[data-stage="3"] .replica-link { stroke: #4263eb; }
+
+    .phase-event { opacity: 0; transition: opacity .7s ease; }
+    #diagram[data-stage="4"] .phase-event { opacity: 1; }
+    #diagram[data-stage="5"] .phase-event { opacity: 1; }
+    #diagram[data-stage="4"] .selected-partition > rect:first-child {
+      stroke: #de8b1c;
+      stroke-width: 4;
+    }
+    #diagram[data-stage="5"] .partition-card > rect:first-child {
+      stroke: #4263eb;
+      stroke-width: 3;
+    }
+    .event-flow, .multi-key-flow {
+      stroke-dasharray: 8 9;
+      animation: dash 1.1s linear infinite;
+      transition: opacity .5s ease;
+    }
+    .event-flow {
+      opacity: .05;
+    }
+    #diagram[data-stage="4"] .event-flow { opacity: 1; }
+    #diagram[data-stage="5"] .single-event-flow { opacity: .04; }
+    #diagram[data-stage="5"] .single-event-dot { opacity: .04; }
+    .multi-key-flow { opacity: .04; }
+    #diagram[data-stage="5"] .multi-key-flow { opacity: 1; }
+    .multi-key-info, .parallel-consumer-info, .multi-flow-label { display: none; }
+    #diagram[data-stage="5"] .single-key-info,
+    #diagram[data-stage="5"] .single-consumer-info,
+    #diagram[data-stage="5"] .single-flow-label { display: none; }
+    #diagram[data-stage="5"] .multi-key-info,
+    #diagram[data-stage="5"] .parallel-consumer-info,
+    #diagram[data-stage="5"] .multi-flow-label { display: inline; }
+    .event-dot { filter: drop-shadow(0 2px 3px rgba(150, 85, 0, .35)); }
+
+    .pulse { animation: pulse 1.8s ease-in-out infinite; }
+    .partition-card { transition: transform .5s ease, filter .5s ease; }
+    #diagram[data-stage="3"] .partition-card { animation: arrive .6s ease both; }
+    #diagram[data-stage="3"] .partition-card:nth-of-type(2) { animation-delay: .12s; }
+    #diagram[data-stage="3"] .partition-card:nth-of-type(3) { animation-delay: .24s; }
+
+    @keyframes dash { to { stroke-dashoffset: -34; } }
+    @keyframes pulse { 50% { opacity: .48; } }
+    @keyframes arrive {
+      from { opacity: .25; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .next-step {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 18px;
+      border: 1px dashed #9ab0c4;
+      border-radius: 14px;
+      padding: 14px 17px;
+      color: #526a80;
+      background: rgba(255, 255, 255, .62);
+      line-height: 1.5;
+    }
+
+    .next-step strong { color: #314b63; }
+    .next-step .arrow { color: #0d766e; font-size: 1.35rem; font-weight: 800; }
+
+    @media (max-width: 640px) {
+      main { width: min(100% - 20px, 1240px); padding-top: 28px; }
+      .toolbar { align-items: flex-start; }
+      .steps, .controls { width: 100%; }
+      button { flex: 1 1 auto; }
+      .next-step { align-items: flex-start; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">Kafka learning · local Docker setup</p>
+    <h1>From Docker brokers to processed events</h1>
+    <p class="intro">
+      Follow five steps: create a shared Docker network, start two brokers,
+      create the replicated <code>orders</code> topic, send a keyed order event,
+      then split partitions across consumers in the same group.
+    </p>
+
+    <div class="toolbar">
+      <nav class="steps" aria-label="Diagram steps">
+        <button type="button" data-step="1" aria-pressed="true">1 · Docker network</button>
+        <button type="button" data-step="2" aria-pressed="false">2 · Start brokers</button>
+        <button type="button" data-step="3" aria-pressed="false">3 · Add partitions</button>
+        <button type="button" data-step="4" aria-pressed="false">4 · Process event</button>
+        <button type="button" data-step="5" aria-pressed="false">5 · Try keys &amp; groups</button>
+      </nav>
+      <div class="controls" aria-label="Animation controls">
+        <button type="button" id="previous">Previous</button>
+        <button type="button" id="play" class="primary">Play walkthrough</button>
+        <button type="button" id="next">Next</button>
+      </div>
+    </div>
+
+    <p id="stage-status" class="stage-status" aria-live="polite">
+      Step 1 of 4: Docker creates a private network for the Kafka containers.
+    </p>
+
+    <section class="diagram-shell" aria-label="Animated Kafka Docker diagram">
+      <div class="diagram-viewport">
+        <svg id="diagram" data-stage="1" viewBox="0 0 1200 855" role="img" aria-labelledby="svg-title svg-desc">
+          <title id="svg-title">Kafka event flow from Python producer through replicated partitions to a consumer group</title>
+          <desc id="svg-desc">
+            A Docker network contains broker 1, which also runs the KRaft controller, and broker 2.
+            The orders topic has three partitions, each with two in-sync replicas. A Python producer
+            sends an order keyed by customer-42 to partition 2, and two consumer-group members split
+            the partition assignments.
+          </desc>
+          <defs>
+            <linearGradient id="net-fill" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#f8fcff"/>
+              <stop offset="1" stop-color="#f1f7fb"/>
+            </linearGradient>
+            <filter id="card-shadow" x="-15%" y="-15%" width="130%" height="140%">
+              <feDropShadow dx="0" dy="5" stdDeviation="8" flood-color="#27445e" flood-opacity=".1"/>
+            </filter>
+            <marker id="arrow-teal" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+              <path d="M0,0 L9,4.5 L0,9 Z" fill="#0d9488"/>
+            </marker>
+            <marker id="arrow-blue" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+              <path d="M0,0 L9,4.5 L0,9 Z" fill="#4263eb"/>
+            </marker>
+            <marker id="arrow-amber" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+              <path d="M0,0 L9,4.5 L0,9 Z" fill="#de8b1c"/>
+            </marker>
+          </defs>
+
+          <rect width="1200" height="855" fill="#fbfdff"/>
+
+          <g>
+            <rect x="386" y="22" width="428" height="62" rx="16" fill="#fff" stroke="#cfdae6" filter="url(#card-shadow)"/>
+            <circle cx="414" cy="53" r="7" fill="#de8b1c"/>
+            <text x="432" y="49" fill="#243d54" font-size="16" font-weight="800">YOUR MAC · HOST PORTS</text>
+            <text x="432" y="69" fill="#587087" font-size="13">9092 → broker 1  ·  9094 → broker 2</text>
+          </g>
+
+          <rect x="38" y="105" width="1124" height="531" rx="24" fill="url(#net-fill)" stroke="#9db5c8" stroke-width="2" stroke-dasharray="8 8"/>
+          <text x="68" y="139" fill="#25445d" font-size="16" font-weight="800">DOCKER NETWORK</text>
+          <text x="68" y="160" fill="#71869a" font-size="12">kafka-cluster · containers communicate by service name</text>
+          <g transform="translate(1034 123)">
+            <circle cx="0" cy="0" r="5" fill="#0d9488"/>
+            <text x="13" y="5" fill="#477065" font-size="12" font-weight="700">network ready</text>
+          </g>
+
+          <g class="phase-brokers">
+            <path class="connection" d="M490 85 C450 112 352 120 315 162" fill="none" stroke="#de8b1c" stroke-width="2" stroke-dasharray="5 7" marker-end="url(#arrow-teal)"/>
+            <path class="connection" d="M710 85 C750 112 848 120 885 162" fill="none" stroke="#de8b1c" stroke-width="2" stroke-dasharray="5 7" marker-end="url(#arrow-teal)"/>
+
+            <g filter="url(#card-shadow)">
+              <rect x="85" y="174" width="430" height="174" rx="18" fill="#fff" stroke="#a9d8d2" stroke-width="2"/>
+              <path d="M85 192 Q85 174 103 174 H497 Q515 174 515 192 V211 H85 Z" fill="#e6f6f3"/>
+              <circle cx="108" cy="193" r="5" fill="#0d9488"/>
+              <circle cx="124" cy="193" r="5" fill="#8ccfc6"/>
+              <circle cx="140" cy="193" r="5" fill="#c5e9e4"/>
+              <text x="160" y="198" fill="#2e625e" font-size="12" font-weight="800">DOCKER CONTAINER · kafka-local</text>
+              <text x="110" y="243" fill="#153c3a" font-size="23" font-weight="800">Broker 1</text>
+              <rect x="354" y="222" width="132" height="27" rx="13" fill="#dcf3ee"/>
+              <text x="420" y="240" fill="#0c716a" font-size="11" font-weight="800" text-anchor="middle">KRaft controller</text>
+              <text x="110" y="271" fill="#56716f" font-size="13">Stores partition replicas · controller quorum voter</text>
+              <text x="110" y="302" fill="#577087" font-size="12">Client  localhost:9092</text>
+              <text x="110" y="324" fill="#577087" font-size="12">Internal  kafka-local:19092  ·  Controller :9093</text>
+              <rect x="377" y="282" width="109" height="30" rx="8" fill="#f1f7fa"/>
+              <text x="431" y="301" fill="#627b8e" font-size="11" text-anchor="middle">node 1 volume</text>
+            </g>
+
+            <g filter="url(#card-shadow)">
+              <rect x="685" y="174" width="430" height="174" rx="18" fill="#fff" stroke="#c5cef7" stroke-width="2"/>
+              <path d="M685 192 Q685 174 703 174 H1097 Q1115 174 1115 192 V211 H685 Z" fill="#eef0ff"/>
+              <circle cx="708" cy="193" r="5" fill="#4263eb"/>
+              <circle cx="724" cy="193" r="5" fill="#a8b4f0"/>
+              <circle cx="740" cy="193" r="5" fill="#d0d7fa"/>
+              <text x="760" y="198" fill="#4a579a" font-size="12" font-weight="800">DOCKER CONTAINER · kafka-broker-2</text>
+              <text x="710" y="243" fill="#202f66" font-size="23" font-weight="800">Broker 2</text>
+              <rect x="987" y="222" width="99" height="27" rx="13" fill="#e8ebff"/>
+              <text x="1036" y="240" fill="#4656b6" font-size="11" font-weight="800" text-anchor="middle">broker only</text>
+              <text x="710" y="271" fill="#5b668b" font-size="13">Stores partition replicas · joins broker 1's cluster</text>
+              <text x="710" y="302" fill="#577087" font-size="12">Client  localhost:9094</text>
+              <text x="710" y="324" fill="#577087" font-size="12">Internal  kafka-broker-2:19094</text>
+              <rect x="977" y="282" width="109" height="30" rx="8" fill="#f1f3ff"/>
+              <text x="1031" y="301" fill="#62709c" font-size="11" text-anchor="middle">node 2 volume</text>
+            </g>
+
+            <path class="broker-link" d="M516 260 H682" fill="none" stroke="#0d9488" stroke-width="3" marker-start="url(#arrow-teal)" marker-end="url(#arrow-teal)"/>
+            <rect x="531" y="226" width="136" height="24" rx="12" fill="#fbfdff"/>
+            <text x="599" y="242" fill="#287b73" font-size="11" font-weight="700" text-anchor="middle">internal listener</text>
+          </g>
+
+          <g class="phase-topic">
+            <path class="replica-link" d="M300 349 C300 379 230 380 230 416" fill="none" stroke="#4263eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
+            <path class="replica-link" d="M900 349 C900 379 970 380 970 416" fill="none" stroke="#4263eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
+            <text x="600" y="393" fill="#52708a" font-size="13" font-weight="700" text-anchor="middle">TOPIC · orders  |  3 partitions  |  replication factor 2</text>
+
+            <g class="partition-card" filter="url(#card-shadow)">
+              <rect x="75" y="425" width="330" height="174" rx="17" fill="#fff" stroke="#d1dde8"/>
+              <rect x="75" y="425" width="330" height="46" rx="17" fill="#eff8f6"/>
+              <path d="M75 454 H405 V471 H75 Z" fill="#eff8f6"/>
+              <text x="98" y="454" fill="#214641" font-size="17" font-weight="800">Partition 0</text>
+              <text x="382" y="453" fill="#66827e" font-size="11" text-anchor="end">ordered log</text>
+              <rect x="96" y="489" width="288" height="42" rx="10" fill="#e1f5ef"/>
+              <circle cx="116" cy="510" r="7" fill="#0d9488"/>
+              <text x="134" y="506" fill="#16695f" font-size="13" font-weight="800">LEADER · broker 1</text>
+              <text x="134" y="522" fill="#5b7c76" font-size="10">handles reads and writes</text>
+              <rect x="96" y="541" width="288" height="39" rx="10" fill="#eef1ff"/>
+              <circle cx="116" cy="560" r="7" fill="#4263eb"/>
+              <text x="134" y="565" fill="#4656a0" font-size="12" font-weight="700">Replica · broker 2 · ISR</text>
+            </g>
+
+            <g class="partition-card" filter="url(#card-shadow)">
+              <rect x="435" y="425" width="330" height="174" rx="17" fill="#fff" stroke="#d1dde8"/>
+              <rect x="435" y="425" width="330" height="46" rx="17" fill="#f0f2ff"/>
+              <path d="M435 454 H765 V471 H435 Z" fill="#f0f2ff"/>
+              <text x="458" y="454" fill="#35447c" font-size="17" font-weight="800">Partition 1</text>
+              <text x="742" y="453" fill="#7480a8" font-size="11" text-anchor="end">ordered log</text>
+              <rect x="456" y="489" width="288" height="42" rx="10" fill="#e1e7ff"/>
+              <circle cx="476" cy="510" r="7" fill="#4263eb"/>
+              <text x="494" y="506" fill="#4053a3" font-size="13" font-weight="800">LEADER · broker 2</text>
+              <text x="494" y="522" fill="#6976a6" font-size="10">handles reads and writes</text>
+              <rect x="456" y="541" width="288" height="39" rx="10" fill="#e1f5ef"/>
+              <circle cx="476" cy="560" r="7" fill="#0d9488"/>
+              <text x="494" y="565" fill="#16695f" font-size="12" font-weight="700">Replica · broker 1 · ISR</text>
+            </g>
+
+            <g class="partition-card selected-partition" filter="url(#card-shadow)">
+              <rect x="795" y="425" width="330" height="174" rx="17" fill="#fff" stroke="#d1dde8"/>
+              <rect x="795" y="425" width="330" height="46" rx="17" fill="#f0f2ff"/>
+              <path d="M795 454 H1125 V471 H795 Z" fill="#f0f2ff"/>
+              <text x="818" y="454" fill="#35447c" font-size="17" font-weight="800">Partition 2</text>
+              <text x="1102" y="453" fill="#7480a8" font-size="11" text-anchor="end">ordered log</text>
+              <rect x="816" y="489" width="288" height="42" rx="10" fill="#e1e7ff"/>
+              <circle cx="836" cy="510" r="7" fill="#4263eb"/>
+              <text x="854" y="506" fill="#4053a3" font-size="13" font-weight="800">LEADER · broker 2</text>
+              <text x="854" y="522" fill="#6976a6" font-size="10">handles reads and writes</text>
+              <rect x="816" y="541" width="288" height="39" rx="10" fill="#e1f5ef"/>
+              <circle cx="836" cy="560" r="7" fill="#0d9488"/>
+              <text x="854" y="565" fill="#16695f" font-size="12" font-weight="700">Replica · broker 1 · ISR</text>
+            </g>
+          </g>
+
+          <g class="phase-event">
+            <rect x="38" y="657" width="1124" height="180" rx="22" fill="#fffaf1" stroke="#e6c78e" stroke-width="2"/>
+            <text x="68" y="686" fill="#79541f" font-size="14" font-weight="800">PYTHON EVENT FLOW</text>
+            <path class="event-flow single-event-flow" d="M350 708 C350 659 910 660 960 599" fill="none" stroke="#de8b1c" stroke-width="3" marker-end="url(#arrow-amber)"/>
+            <path class="event-flow single-event-flow" d="M960 599 C965 650 970 667 970 708" fill="none" stroke="#de8b1c" stroke-width="3" marker-end="url(#arrow-amber)"/>
+            <circle class="event-dot single-event-dot" r="7" fill="#de8b1c">
+              <animateMotion dur="2.2s" repeatCount="indefinite" path="M350 708 C350 659 910 660 960 599"/>
+            </circle>
+            <circle class="event-dot single-event-dot" r="7" fill="#0d9488">
+              <animateMotion dur="1.4s" repeatCount="indefinite" path="M960 599 C965 650 970 667 970 708"/>
+            </circle>
+
+            <path class="multi-key-flow" d="M350 708 C340 665 210 640 230 599" fill="none" stroke="#4263eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
+            <path class="multi-key-flow" d="M350 708 C400 665 555 655 600 599" fill="none" stroke="#4263eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
+            <path class="multi-key-flow" d="M350 708 C520 680 850 660 960 599" fill="none" stroke="#4263eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
+            <circle class="event-dot multi-key-flow" r="6" fill="#4263eb">
+              <animateMotion dur="2.4s" repeatCount="indefinite" path="M350 708 C340 665 210 640 230 599"/>
+            </circle>
+            <circle class="event-dot multi-key-flow" r="6" fill="#4263eb">
+              <animateMotion dur="2.4s" begin=".8s" repeatCount="indefinite" path="M350 708 C400 665 555 655 600 599"/>
+            </circle>
+            <circle class="event-dot multi-key-flow" r="6" fill="#4263eb">
+              <animateMotion dur="2.4s" begin="1.6s" repeatCount="indefinite" path="M350 708 C520 680 850 660 960 599"/>
+            </circle>
+
+            <g filter="url(#card-shadow)">
+              <rect x="76" y="708" width="310" height="106" rx="15" fill="#fff" stroke="#e4c889"/>
+              <text x="98" y="737" fill="#754f16" font-size="15" font-weight="800">PYTHON PRODUCER</text>
+              <g class="single-key-info">
+                <text x="98" y="761" fill="#60778a" font-size="12">producer.py · key: customer-42</text>
+                <text x="98" y="786" fill="#374f62" font-size="13" font-weight="700">order_created · $25.50 USD</text>
+              </g>
+              <g class="multi-key-info">
+                <text x="98" y="761" fill="#60778a" font-size="12">producer.py · 12 different customer keys</text>
+                <text x="98" y="786" fill="#374f62" font-size="13" font-weight="700">Same key consistently selects a partition</text>
+              </g>
+            </g>
+
+            <g filter="url(#card-shadow)">
+              <rect x="445" y="721" width="310" height="82" rx="15" fill="#fff" stroke="#e4c889"/>
+              <g class="single-key-info">
+                <text x="600" y="748" fill="#79541f" font-size="13" font-weight="800" text-anchor="middle">EVENT PROCESSED</text>
+                <text x="600" y="770" fill="#374f62" font-size="14" font-weight="800" text-anchor="middle">orders[2] · offset 0</text>
+                <text x="600" y="790" fill="#71869a" font-size="11" text-anchor="middle">order-0679c408</text>
+              </g>
+              <g class="multi-key-info">
+                <text x="600" y="744" fill="#4053a3" font-size="11" font-weight="800" text-anchor="middle">OBSERVED KEY → PARTITION</text>
+                <text x="600" y="761" fill="#374f62" font-size="9" font-weight="700" text-anchor="middle">01/04/11/12 → 2</text>
+                <text x="600" y="778" fill="#374f62" font-size="9" font-weight="700" text-anchor="middle">02/05/07/09/10 → 1</text>
+                <text x="600" y="795" fill="#374f62" font-size="9" font-weight="700" text-anchor="middle">03/06/08 → 0</text>
+              </g>
+            </g>
+
+            <g filter="url(#card-shadow)">
+              <rect x="814" y="708" width="310" height="106" rx="15" fill="#fff" stroke="#a9d8d2"/>
+              <g class="single-consumer-info">
+                <text x="836" y="737" fill="#16695f" font-size="15" font-weight="800">PYTHON CONSUMER</text>
+                <text x="836" y="761" fill="#60778a" font-size="12">consumer.py · group: orders-demo</text>
+                <text x="836" y="786" fill="#374f62" font-size="13" font-weight="700">JSON processed · offset committed</text>
+              </g>
+              <g class="parallel-consumer-info">
+                <text x="836" y="733" fill="#16695f" font-size="13" font-weight="800">CONSUMER GROUP · 2 MEMBERS</text>
+                <text x="836" y="753" fill="#60778a" font-size="10">orders-partition-experiment</text>
+                <text x="836" y="777" fill="#374f62" font-size="11" font-weight="700">consumer-1 · partitions 0, 1</text>
+                <text x="836" y="797" fill="#374f62" font-size="11" font-weight="700">consumer-2 · partition 2</text>
+              </g>
+            </g>
+            <text class="single-flow-label" x="1130" y="686" fill="#9a7133" font-size="12" font-weight="700" text-anchor="end">producer.py → orders[2] → consumer.py</text>
+            <text class="multi-flow-label" x="1130" y="686" fill="#4656a0" font-size="12" font-weight="700" text-anchor="end">different keys → partitions → shared consumer group</text>
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <aside class="next-step">
+      <span class="arrow" aria-hidden="true">→</span>
+      <span><strong>Next experiment:</strong> add a third consumer, then a fourth. Compare group assignments and notice that a consumer can be idle when there are more consumers than partitions.</span>
+    </aside>
+  </main>
+
+  <script>
+    const diagram = document.querySelector("#diagram");
+    const status = document.querySelector("#stage-status");
+    const stepButtons = [...document.querySelectorAll("[data-step]")];
+    const playButton = document.querySelector("#play");
+    const stageMessages = [
+      "Step 1 of 5: Docker creates a private network for the Kafka containers.",
+      "Step 2 of 5: Broker 1 starts with the KRaft controller; broker 2 joins over the internal listener.",
+      "Step 3 of 5: The orders topic has three partitions, each with two in-sync replicas.",
+      "Step 4 of 5: producer.py sends customer-42's event to partition 2; consumer.py processes and commits it.",
+      "Step 5 of 5: Different keys route to partitions, while two members of one group share partition assignments."
+    ];
+    let stage = 1;
+    let timer;
+
+    function setStage(nextStage) {
+      stage = Math.max(1, Math.min(5, nextStage));
+      diagram.dataset.stage = String(stage);
+      status.textContent = stageMessages[stage - 1];
+      stepButtons.forEach((button) => {
+        button.setAttribute("aria-pressed", String(Number(button.dataset.step) === stage));
+      });
+    }
+
+    function stopPlayback() {
+      clearInterval(timer);
+      timer = undefined;
+      playButton.textContent = "Play walkthrough";
+    }
+
+    stepButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        stopPlayback();
+        setStage(Number(button.dataset.step));
+      });
+    });
+
+    document.querySelector("#previous").addEventListener("click", () => {
+      stopPlayback();
+      setStage(stage - 1);
+    });
+
+    document.querySelector("#next").addEventListener("click", () => {
+      stopPlayback();
+      setStage(stage === 5 ? 1 : stage + 1);
+    });
+
+    playButton.addEventListener("click", () => {
+      if (timer) {
+        stopPlayback();
+        return;
+      }
+      if (stage === 5) setStage(1);
+      playButton.textContent = "Pause walkthrough";
+      timer = setInterval(() => {
+        if (stage === 5) {
+          stopPlayback();
+          return;
+        }
+        setStage(stage + 1);
+        if (stage === 5) stopPlayback();
+      }, 2200);
+    });
+  </script>
+</body>
+</html>
