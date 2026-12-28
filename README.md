@@ -11,6 +11,8 @@ Open the [interactive Docker-to-partitions diagram](kafka-docker-animation.html)
 to step through the local two-broker setup. The next diagram layer can add
 producers and consumers.
 
+![Animated preview of the Kafka Docker flow: brokers, partitions, producer, and consumer](kafka-docker-flow.gif)
+
 ## What you'll need
 
 - Python 3.10 or newer and basic Python (functions, exceptions, virtual
@@ -41,6 +43,12 @@ the setup later.
    python -m pip install confluent-kafka
    ```
 
+   `python3 -m venv .venv` creates an isolated Python environment in the
+   project folder. `source .venv/bin/activate` activates it in the current
+   terminal, so `python` and `pip` refer to that environment. The final
+   command installs the Confluent Kafka client library into it; it does not
+   install or start a Kafka broker.
+
    If `.venv` already exists, just activate it and install or verify the
    package as needed.
 2. Verify that the client imports in this environment:
@@ -48,6 +56,10 @@ the setup later.
    ```bash
    python -c "from confluent_kafka import Producer, Consumer; print('Kafka client ready')"
    ```
+
+   `python -c` runs the quoted Python code without creating a script file.
+   Importing `Producer` and `Consumer` checks that the package is installed
+   and importable by the active interpreter; it does not connect to Kafka.
 
 3. Create a Docker network and persistent data volumes, then generate a shared
    cluster ID:
@@ -59,6 +71,28 @@ the setup later.
    CLUSTER_ID=$(docker run --rm apache/kafka:4.1.1 \
      /opt/kafka/bin/kafka-storage.sh random-uuid)
    ```
+
+   **What these commands do:**
+
+   - `docker network create kafka-cluster` creates a private Docker network.
+     The brokers can use Docker DNS names to find each other on this network
+     instead of relying on changing container IP addresses.
+   - `docker volume create kafka-node1-data` and
+     `docker volume create kafka-node2-data` create named storage volumes,
+     one per broker. Kafka writes its logs and metadata to these volumes, so
+     deleting or recreating a container does not by itself delete the data.
+   - `CLUSTER_ID=$(...)` runs the command inside `$()` and stores its output
+     in the shell variable `CLUSTER_ID`.
+   - `docker run --rm apache/kafka:4.1.1 ... random-uuid` starts a temporary
+     container from the Kafka 4.1.1 image and asks Kafka's storage tool to
+     generate a cluster ID. `--rm` removes that temporary container after the
+     tool exits; it does not remove the named volumes.
+
+   Both brokers must be configured with this same ID. The variable exists
+   only in the current terminal session. If you open a new terminal, restore
+   the original ID before starting the brokers. Do not generate a new ID for
+   volumes that already contain formatted Kafka data; the ID must match the
+   identity used to format that data.
 
 4. Start the first broker and KRaft controller:
 
@@ -82,12 +116,80 @@ the setup later.
      apache/kafka:4.1.1
    ```
 
+   **Docker options:**
+
+   - `-d` starts the container in the background and prints its container ID.
+   - `--name kafka-local` gives it a stable name for commands such as
+     `docker logs kafka-local` and `docker exec kafka-local ...`.
+   - `--network kafka-cluster` connects it to the network from step 3.
+     `--network-alias kafka-local` makes that name resolvable by other
+     containers on the network.
+   - `-p 9092:9092` forwards port 9092 on your computer to port 9092 in the
+     container. The syntax is `host-port:container-port`.
+   - `-v kafka-node1-data:/var/lib/kafka/data` mounts broker 1's named volume
+     at Kafka's configured data directory.
+   - `apache/kafka:4.1.1` selects the Kafka image and version to run.
+
+   **Kafka settings:**
+
+   - `CLUSTER_ID="$CLUSTER_ID"` passes the ID generated in step 3 into the
+     container. Kafka uses it to associate this node's formatted storage with
+     the correct cluster.
+   - `KAFKA_NODE_ID=1` assigns this broker the unique node ID `1`.
+   - `KAFKA_PROCESS_ROLES=broker,controller` makes node 1 both a broker
+     (stores partitions and handles client requests) and a KRaft controller
+     (manages cluster metadata and coordination).
+   - `KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka-local:9093` lists the KRaft
+     controller voters. Here, node 1 is the only voter, reachable by other
+     containers at `kafka-local` on port `9093`.
+   - `KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER` tells Kafka to use the
+     listener named `CONTROLLER` for controller-to-controller communication.
+   - `KAFKA_LISTENERS` tells Kafka which addresses and ports to bind inside
+     the container:
+     - `INTERNAL://:19092` accepts broker/client traffic on port `19092`.
+     - `PLAINTEXT://:9092` accepts client traffic on port `9092`.
+     - `CONTROLLER://:9093` accepts KRaft controller traffic on port `9093`.
+   - `KAFKA_ADVERTISED_LISTENERS` gives clients the addresses to use after
+     they connect and request Kafka metadata. Programs on your computer use
+     `localhost:9092`; containers on `kafka-cluster` use
+     `kafka-local:19092`. These addresses differ because `localhost` inside a
+     container refers to that container, not to your computer.
+   - `KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL` selects the `INTERNAL`
+     listener for broker-to-broker traffic. This is the address the second
+     broker will use to communicate with broker 1.
+   - `KAFKA_LISTENER_SECURITY_PROTOCOL_MAP` maps the three listener names to
+     Kafka's `PLAINTEXT` protocol. This learning setup does not enable TLS
+     encryption or client authentication; use appropriate security settings
+     outside a local trusted environment.
+   - `KAFKA_LOG_DIRS=/var/lib/kafka/data` tells Kafka where to store its
+     partition logs and other broker data. The volume mount above makes this
+     directory persistent.
+   - `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1` sets the replication factor
+     for Kafka's internal consumer-offsets topic.
+   - `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1` and
+     `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1` set the transaction-state
+     topic's replication and minimum in-sync replica count. These values let
+     Kafka initialize with only one broker.
+
+   The command publishes only host port `9092`; ports `19092` and `9093` are
+   intended for communication over the Docker network. This is a local
+   learning configuration, not a highly available cluster: it has one
+   controller voter and the internal-topic replication factors are `1`.
+
 5. Wait for the first broker to respond before starting the second:
 
    ```bash
    until docker exec kafka-local /opt/kafka/bin/kafka-broker-api-versions.sh \
      --bootstrap-server kafka-local:19092 >/dev/null 2>&1; do sleep 2; done
    ```
+
+   `docker exec` runs a command inside the already-running `kafka-local`
+   container. Kafka's `kafka-broker-api-versions.sh` makes a broker API
+   request to `kafka-local:19092`; a successful response means the broker is
+   ready to handle Kafka requests. The shell's `until` loop retries every two
+   seconds until that command succeeds. `>/dev/null 2>&1` hides repeated
+   output and errors while the broker is still starting. This check is why
+   the second broker is not started immediately after the first `docker run`.
 
 6. Start the second broker. Its internal listener is for broker replication;
    port `9094` is for clients on your Mac:
@@ -109,6 +211,17 @@ the setup later.
      apache/kafka:4.1.1
    ```
 
+   This is another `docker run -d`, with a separate container name,
+   `kafka-broker-2`, and a separate data volume, `kafka-node2-data`.
+   `KAFKA_NODE_ID=2` gives it a unique ID, while
+   `KAFKA_PROCESS_ROLES=broker` makes it a broker without a controller role.
+   It uses the same `CLUSTER_ID` and connects to the controller voter at
+   `kafka-local:9093`. Its internal listener is `kafka-broker-2:19094`;
+   clients on your computer use `localhost:9094`, which is published by
+   `-p 9094:9094`. The listener protocol map mirrors broker 1 so the internal
+   and client listeners use plaintext. The image tag is the same so both
+   brokers run Kafka 4.1.1.
+
 7. Verify the broker is reachable using the Python client:
 
    ```bash
@@ -119,6 +232,15 @@ the setup later.
    print(f"Connected to cluster {metadata.cluster_id}; brokers: {sorted(metadata.brokers)}")
    PY
    ```
+
+   `python - <<'PY' ... PY` feeds a short Python program to the active
+   interpreter through standard input; the quoted `PY` marks the end of that
+   program. `AdminClient` is the Kafka client's administration API.
+   `bootstrap.servers` gives it the host-accessible bootstrap address,
+   `localhost:9092`, and `list_topics(timeout=5)` requests cluster metadata
+   with a five-second timeout. The final line prints the cluster ID and
+   broker IDs from the response. Seeing both broker IDs confirms both brokers
+   have joined the cluster.
 
    Use `localhost:9092` as the bootstrap address for Python clients. For a
    later session, start the primary broker, wait for it to be ready, then start
@@ -131,11 +253,21 @@ the setup later.
    docker start kafka-broker-2
    ```
 
+   `docker start` starts existing, stopped containers; it keeps their original
+   configuration and reuses their named volumes. The readiness loop is
+   repeated because the first broker must be running as controller before
+   broker 2 can join. Start the brokers in this order; the loop exits only
+   once broker 1 answers.
+
    Stop the brokers when finished:
 
    ```bash
    docker stop kafka-broker-2 kafka-local
    ```
+
+   `docker stop` asks both containers to shut down cleanly. It does not remove
+   the containers or their named volumes, so `docker start` can bring them
+   back with their existing Kafka data.
 
 **Checkpoint:** Both brokers appear in metadata, and you can explain what a
 broker does.
@@ -159,11 +291,20 @@ docker start kafka-ui
 docker start kafka-ui-proxy
 ```
 
+`docker start` here starts the two previously created UI containers. The UI
+needs Kafka to be running so it can connect to the configured `local` cluster.
+The proxy should also be running for your Mac's browser to reach the UI at
+`http://localhost:8081`.
+
 Stop them when finished:
 
 ```bash
 docker stop kafka-ui-proxy kafka-ui kafka-broker-2 kafka-local
 ```
+
+This stops the proxy, UI, and both brokers without deleting their containers,
+configuration, or Kafka data volumes. Starting the same containers later
+doesn't require recreating them.
 
 For a fresh setup, start Kafka first, then create the UI and its port forwarder:
 
@@ -177,6 +318,21 @@ docker run -d --name kafka-ui-proxy --restart unless-stopped \
   -p 8081:8080 alpine:3.22 \
   sh -c 'apk add --no-cache socat && exec socat TCP-LISTEN:8080,fork,reuseaddr TCP:172.17.0.1:8080'
 ```
+
+In the first command, `--network host` lets the UI container connect to Kafka
+through `localhost:9092`; the two environment variables name the UI cluster
+and set its Kafka bootstrap address. `-d` runs it in the background.
+
+The second command creates a small Alpine-based TCP forwarder. `--restart
+unless-stopped` restarts it after a Docker restart unless you explicitly stop
+it, and `-p 8081:8080` publishes the proxy's port 8080 as port 8081 on your
+Mac. The shell command installs `socat` without keeping Alpine's package
+index (`apk add --no-cache`) and then replaces the shell with `socat`.
+`TCP-LISTEN:8080,fork,reuseaddr` accepts browser connections on the proxy,
+forking to handle multiple connections and allowing the port to be reused.
+`TCP:172.17.0.1:8080` forwards those connections to the UI's host-networked
+port through this Docker bridge gateway. That gateway is specific to this
+Docker Desktop setup and may differ on another machine.
 
 **Checkpoint:** The UI shows the `local` cluster as online.
 
@@ -212,6 +368,14 @@ docker exec kafka-local /opt/kafka/bin/kafka-topics.sh \
   --create --topic orders --partitions 3 --replication-factor 2
 ```
 
+`docker exec kafka-local` runs Kafka's topic-management script inside broker
+1's container. The bootstrap address uses the container's internal listener.
+`--create` creates a topic named `orders` with three partitions; the
+replication factor of two asks Kafka to keep two copies of each partition on
+different brokers. Both brokers must be running for this configuration to
+succeed. Kafka chooses the replica placement; the replication factor does not
+mean there are two extra copies in addition to the original.
+
 Describe the topic to confirm the configuration and that both replicas are in
 the ISR (in-sync replica) list:
 
@@ -219,6 +383,11 @@ the ISR (in-sync replica) list:
 docker exec kafka-local /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server kafka-local:19092 --describe --topic orders
 ```
+
+This uses the same tool and internal bootstrap address, but `--describe`
+reads and prints the topic's partition count, leaders, replicas, and ISR
+members instead of changing the topic. A replica listed in ISR is currently
+caught up enough to be considered in sync with its partition leader.
 
 Then publish a few records and read them back. Try:
 
@@ -243,11 +412,19 @@ its offset after successful processing.
    .venv/bin/python consumer.py --once
    ```
 
+   This runs the consumer with the project's virtual-environment interpreter.
+   `--once` tells the script to exit after processing one event, which is
+   convenient for a short demonstration.
+
 2. In terminal 2, send an event:
 
    ```bash
    .venv/bin/python producer.py
    ```
+
+   This runs the producer using the same environment. With no options, it
+   creates a new order event and uses the default message key,
+   `customer-42`, then sends it to the `orders` topic.
 
 3. Confirm terminal 1 prints the same event ID, topic partition, and offset.
    The consumer uses the `orders-demo` group and reads from the earliest
@@ -271,6 +448,12 @@ different names:
 .venv/bin/python consumer.py --group-id orders-partition-experiment --name consumer-2
 ```
 
+Each command starts a separate consumer process. The shared `--group-id`
+makes them members of the same consumer group, so Kafka distributes topic
+partitions between them rather than delivering every record to both. The
+different `--name` values make it easier to tell their log output and
+assignments apart.
+
 In a third terminal, send orders with different customer keys:
 
 ```bash
@@ -279,6 +462,14 @@ for key in customer-01 customer-02 customer-03 customer-04 customer-05 customer-
   .venv/bin/python producer.py --customer-id "$key"
 done
 ```
+
+This shell `for` loop assigns each listed customer ID to `key` in turn and
+runs the producer once for each value. The quoted `"$key"` preserves the
+customer ID as one argument. `--customer-id` sets both the event's customer
+ID and its Kafka message key; Kafka uses that key to select a partition.
+Because the loop starts a new producer process for each event, it is easy to
+follow the delivery output, though it is less efficient than sending a batch
+from one long-running producer.
 
 The producer prints the selected partition. In the consumer terminals, compare
 the assigned partitions and see which member processes each event. In one run,
